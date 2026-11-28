@@ -78,7 +78,6 @@ def main(raw_path: Path = RAW_PATH, out_dir: Path = PROCESSED_DIR) -> None:
         "ugpa",
         "zfygpa",
         "tier",
-        "cluster",
         "fulltime",
         "fam_inc",
         "age",
