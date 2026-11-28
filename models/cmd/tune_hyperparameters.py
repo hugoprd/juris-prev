@@ -11,10 +11,8 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
 from sklearn.dummy import DummyClassifier  # noqa: E402
-from sklearn.ensemble import (  # noqa: E402
-    GradientBoostingClassifier,
-    RandomForestClassifier,
-)
+from sklearn.ensemble import RandomForestClassifier  # noqa: E402
+from sklearn.linear_model import LogisticRegression  # noqa: E402
 from sklearn.model_selection import (  # noqa: E402
     RandomizedSearchCV,
     StratifiedKFold,
@@ -50,10 +48,37 @@ def save_config(cfg: dict[str, Any], config_path: Path = CONFIG_PATH) -> None:
 
 def build_search_spaces(seed: int) -> dict[str, dict[str, Any]]:
     """
-    Define regularized estimators and hyperparameter distributions designed
-    to mitigate overfitting on tabular academic/socioeconomic data.
+    Define regularized estimators and hyperparameter distributions for
+    Logistic Regression and Random Forest to mitigate overfitting on
+    tabular academic/socioeconomic data.
     """
+    c_grid = [0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0]
+
     return {
+        "logistic_regression": {
+            "base_params": {
+                "max_iter": 1000,
+                "random_state": seed,
+            },
+            "estimator": LogisticRegression(
+                max_iter=1000,
+                random_state=seed,
+            ),
+            "param_distributions": [
+                {
+                    "model__solver": ["lbfgs"],
+                    "model__penalty": ["l2"],
+                    "model__C": c_grid,
+                    "model__class_weight": [None, "balanced"],
+                },
+                {
+                    "model__solver": ["liblinear"],
+                    "model__penalty": ["l1", "l2"],
+                    "model__C": c_grid,
+                    "model__class_weight": [None, "balanced"],
+                },
+            ],
+        },
         "random_forest": {
             "base_params": {
                 "random_state": seed,
@@ -72,29 +97,6 @@ def build_search_spaces(seed: int) -> dict[str, dict[str, Any]]:
                 "model__bootstrap": [True],
                 "model__max_samples": [0.7, 0.85, 1.0],
                 "model__class_weight": [None, "balanced", "balanced_subsample"],
-            },
-        },
-        "gradient_boosting": {
-            "base_params": {
-                "validation_fraction": 0.1,
-                "n_iter_no_change": 15,
-                "tol": 1e-4,
-                "random_state": seed,
-            },
-            "estimator": GradientBoostingClassifier(
-                validation_fraction=0.1,
-                n_iter_no_change=15,
-                tol=1e-4,
-                random_state=seed,
-            ),
-            "param_distributions": {
-                "model__n_estimators": [150, 250, 350, 500],
-                "model__learning_rate": [0.01, 0.02, 0.03, 0.05, 0.08],
-                "model__max_depth": [2, 3, 4, 5],
-                "model__min_samples_split": [15, 25, 40],
-                "model__min_samples_leaf": [10, 20, 30, 50],
-                "model__subsample": [0.7, 0.8, 0.9, 1.0],
-                "model__max_features": ["sqrt", "log2", 0.7, 1.0],
             },
         },
     }
@@ -151,7 +153,7 @@ def tune_model(
     model_name: str,
     estimator: Any,
     base_params: dict[str, Any],
-    param_distributions: dict[str, Any],
+    param_distributions: dict[str, Any] | list[dict[str, Any]],
     X: pd.DataFrame,
     y: pd.Series,
     cv: StratifiedKFold,
@@ -161,7 +163,7 @@ def tune_model(
 ) -> tuple[dict[str, Any], pd.DataFrame]:
     """
     Run RandomizedSearchCV with fold-isolated preprocessing and select the best
-    candidate while penalizing/filtering severe train-validation overfitting gaps.
+    candidate while filtering severe train-validation overfitting gaps.
     """
     pipe = Pipeline(
         steps=[
@@ -175,7 +177,7 @@ def tune_model(
         param_distributions=param_distributions,
         n_iter=n_iter,
         scoring=SCORING,
-        refit="roc_auc",
+        refit=False,
         cv=cv,
         return_train_score=True,
         random_state=seed,
@@ -196,7 +198,6 @@ def tune_model(
         ascending=False,
     ).reset_index(drop=True)
 
-    # Prefer best candidate within acceptable train-validation gap
     regularized_candidates = results_df[results_df["overfit_gap_auc"] <= max_allowed_gap]
     if not regularized_candidates.empty:
         selected_row = regularized_candidates.iloc[0]
@@ -264,7 +265,7 @@ def main() -> None:
     baseline_summary = evaluate_baseline(X=X, y=y, cv=cv, seed=seed)
     summaries.append(baseline_summary)
 
-    # 2. Hyperparameter Tuning (RandomForest & GradientBoosting)
+    # 2. Hyperparameter Tuning (LogisticRegression & RandomForest)
     search_spaces = build_search_spaces(seed=seed)
     for model_name, spec in search_spaces.items():
         summary, trials_df = tune_model(
@@ -291,18 +292,19 @@ def main() -> None:
     trials_path = results_dir / f"tuning_all_trials_{run_ts}.csv"
     full_trials_df.to_csv(trials_path, index=False)
 
-    existing_models = cfg.get("models", {})
+    previous_models = cfg.get("models", {})
+    updated_models: dict[str, Any] = {}
     for item in summaries:
         model_key = item["model"]
-        existing_models[model_key] = {
-            **existing_models.get(model_key, {}),
+        updated_models[model_key] = {
+            **previous_models.get(model_key, {}),
             "val_roc_auc_mean": item["val_roc_auc_mean"],
             "val_roc_auc_std": item["val_roc_auc_std"],
             "overfit_gap_auc": item["overfit_gap_auc"],
             "params": item["best_params"],
         }
 
-    cfg["models"] = existing_models
+    cfg["models"] = updated_models
     save_config(cfg, CONFIG_PATH)
 
     logger.info(f"Saved tuning summary to: {summary_path}")
