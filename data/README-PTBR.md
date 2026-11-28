@@ -2,7 +2,7 @@
 
 **[EN-US](README.md) | PT-BR**
 
-> **Resumo.** Este documento descreve a arquitetura, a origem e o fluxo de preparação inicial dos dados do projeto **JurisPrev**, abrangendo desde a extração da base bruta (`data/raw/`) até a geração das partições processadas sem estado (`data/processed/`) pelo script `process_data.py`. Para evitar qualquer vazamento de dados (*data leakage*) durante a validação cruzada e o ajuste de hiperparâmetros, esta camada aplica exclusivamente transformações determinísticas (*stateless*) e realiza a separação estratificada entre o conjunto de desenvolvimento/validação cruzada (`pre_train_val.csv`, `90%`) e o conjunto cego de teste (`pre_test.csv`, `10%`), deixando etapas dependentes de estatísticas (imputação, padronização, codificação *one-hot* e engenharia de atributos) para a fase subsequente de refinamento/modelagem.
+> **Resumo.** Este documento descreve a arquitetura, a origem e o fluxo completo de preparação dos dados do projeto **JurisPrev**, abrangendo desde a extração da base bruta (`data/raw/`), passando pelo pré-processamento sem estado (`data/processed/`, via `process_data.py`), até a geração das matrizes refinadas e arquivos de auditoria de equidade (`data/refined/`, via `refine_data.py`). Para evitar qualquer vazamento de dados (*data leakage*) durante o desenvolvimento e a avaliação final, todas as estatísticas de imputação, engenharia de atributos e padronização são ajustadas exclusivamente sobre a partição de desenvolvimento (`pre_train_val.csv`, `90%`) e apenas aplicadas sobre o conjunto cego de teste (`pre_test.csv`, `10%`).
 
 # Sumário
 
@@ -11,13 +11,16 @@
   * [1.2. Organização das Pastas](#12-organização-das-pastas)
 * [2. Dados Brutos (`data/raw/`)](#2-dados-brutos-dataraw)
   * [2.1. Fonte e Descrição da Coorte](#21-fonte-e-descrição-da-coorte)
-  * [2.2. Extração Automatizada](#22-extração-automatizada)
 * [3. Pré-processamento Sem Estado (`process_data.py`)](#3-pré-processamento-sem-estado-process_datapy)
   * [3.1. Definição do Alvo e Prevenção de Vazamento de Dados](#31-definição-do-alvo-e-prevenção-de-vazamento-de-dados)
   * [3.2. Dicionário de Atributos Selecionados](#32-dicionário-de-atributos-selecionados)
   * [3.3. Padronizações Determinísticas](#33-padronizações-determinísticas)
   * [3.4. Divisão Estratificada (`90%` Treino/CV vs. `10%` Teste)](#34-divisão-estratificada-90-treinocv-vs-10-teste)
-* [4. Execução e Próximos Passos](#4-execução-e-próximos-passos)
+* [4. Refinamento e Engenharia de Atributos (`refine_data.py`)](#4-refinamento-e-engenharia-de-atributos-refine_datapy)
+  * [4.1. Pipeline `JurisPrevPreprocessor` e Controle de Vazamento](#41-pipeline-jurisprevpreprocessor-e-controle-de-vazamento)
+  * [4.2. Engenharia de Atributos e Padronização](#42-engenharia-de-atributos-e-padronização)
+  * [4.3. Arquivos de Saída e Auditoria de *Fairness* (`data/refined/`)](#43-arquivos-de-saída-e-auditoria-de-fairness-datarefined)
+* [5. Execução do Pipeline](#5-execução-do-pipeline)
 
 ----------
 
@@ -25,21 +28,28 @@
 
 ## 1.1. Escopo desta Documentação
 
-O pipeline de dados do **JurisPrev** foi projetado de forma para garantir reprodutibilidade e rigor metodológico. Esta documentação cobre especificamente as duas primeiras camadas do ciclo de vida dos dados:
+O pipeline de dados do **JurisPrev** foi projetado para garantir reprodutibilidade e rigor metodológico ao longo de três camadas:
 
 1. **Camada Bruta (`data/raw/`):** Armazena o arquivo original exatamente como disponibilizado na fonte externa, sem alterações.
 2. **Camada Processada (`data/processed/`):** Gerada pelo script `process_data.py`, contém apenas variáveis disponíveis até o final do 1º ano do curso de Direito, com unidades corrigidas e partições estratificadas prontas para análise exploratória e validação cruzada.
+3. **Camada Refinada (`data/refined/`):** Gerada pelo script `refine_data.py`, aplica imputação, engenharia de atributos e escalonamento ajustados estritamente no conjunto de treino/validação, além de separar os atributos sensíveis para auditoria de *fairness*.
 
 ## 1.2. Organização das Pastas
 
 ```text
 data/
 ├── README.md
+├── README-PTBR.md
 ├── raw/
 │   └── bar_pass_prediction.csv    # Base bruta original (22.407 registros x 39 colunas)
-└── processed/
-    ├── pre_train_val.csv          # Partição de treino/validação cruzada (90% = 20.166 registros x 11 colunas)
-    └── pre_test.csv               # Partição de teste cego final (10% = 2.241 registros x 11 colunas)
+├── processed/
+│   ├── pre_train_val.csv          # Partição de treino/validação cruzada (90% = 20.166 registros x 11 colunas)
+│   └── pre_test.csv               # Partição de teste cego final (10% = 2.241 registros x 11 colunas)
+└── refined/
+    ├── train_val.csv              # Matriz refinada de treino/validação (20.166 registros x 10 colunas)
+    ├── test.csv                   # Matriz refinada de teste cego (2.241 registros x 10 colunas)
+    ├── sensitive_train_val.csv    # Atributos sensíveis alinhados de treino/validação (20.166 registros x 5 colunas)
+    └── sensitive_test.csv         # Atributos sensíveis alinhados de teste cego (2.241 registros x 5 colunas)
 ```
 
 # 2. Dados Brutos (`data/raw/`)
@@ -107,7 +117,7 @@ Todas as operações executadas em `process_data.py` são **sem estado (*statele
 
 ## 3.2. Dicionário de Atributos Selecionados
 
-Após a filtragem, restam **11 colunas** (`8` atributos preditivos, `2` atributos sensíveis reservados para auditoria de *fairness* e `1` variável-alvo):
+Após a filtragem, restam **10 colunas** (`7` atributos preditivos, `2` atributos sensíveis reservados para auditoria de *fairness* e `1` variável-alvo):
 
 | Atributo | Papel | Tipo | Descrição |
 | :--- | :--- | :--- | :--- |
@@ -131,7 +141,7 @@ Antes de dividir os dados, `process_data.py` aplica três correções de codific
 * **Mapeamento binário de regime (`fulltime`):** A codificação original `{1, 2}` é mapeada para `{1, 0}`, em que `1` indica tempo integral e `0` indica meio período.
 * **Normalização textual (`gender` e `race1`):** Remoção de espaços excedentes e conversão para letras minúsculas (`strip().lower()`).
 
-*(Observação: Valores ausentes (`NaN`), assim como as escalas originais e categorias nominais, são preservados propositalmente em `data/processed/` para que a imputação e o escalonamento sejam ajustados exclusivamente dentro de cada fold de treino durante a validação cruzada.)*
+*(Observação: Valores ausentes (`NaN`) e escalas originais são preservados propositalmente em `data/processed/` para que a imputação e o escalonamento sejam ajustados exclusivamente na etapa de refinamento ou dentro de cada fold da validação cruzada.)*
 
 ## 3.4. Divisão Estratificada (`90%` Treino/CV vs. `10%` Teste)
 
@@ -139,5 +149,73 @@ Os **22.407 registros** limpos são particionados com amostragem estratificada p
 
 | Arquivo | Proporção | Registros | Finalidade |
 | :--- | :---: | :---: | :--- |
-| `data/processed/pre_train_val.csv` | `90.0%` | 20.166 | Análise exploratória, validação cruzada estratificada (*k-fold*), seleção de variáveis, ajuste de hiperparâmetros e calibração de limiar. |
+| `data/processed/pre_train_val.csv` | `90.0%` | 20.166 | Análise exploratória, validação cruzada estratificada (*k-fold*), ajuste de hiperparâmetros e calibração de limiar. |
 | `data/processed/pre_test.csv` | `10.0%` | 2.241 | Avaliação final única e cega do modelo vencedor, mantendo-se intocado durante todo o desenvolvimento. |
+
+# 4. Refinamento e Engenharia de Atributos (`refine_data.py`)
+
+A etapa final de preparação dos dados é executada pelo script `refine_data.py`, que encapsula todas as transformações dependentes de estatísticas na classe compatível com o `scikit-learn` chamada **`JurisPrevPreprocessor`** (`BaseEstimator, TransformerMixin`). Essa arquitetura permite reutilizar exatamente o mesmo transformador dentro de pipelines de validação cruzada (*k-fold*) sem vazamento de dados.
+
+## 4.1. Pipeline `JurisPrevPreprocessor` e Controle de Vazamento
+
+O transformador `JurisPrevPreprocessor` é ajustado exclusivamente sobre `data/processed/pre_train_val.csv` (`90%`) e aplicado (`transform`) tanto sobre `pre_train_val.csv` quanto sobre `pre_test.csv` (`10%`), seguindo rigorosamente a ordem abaixo:
+
+1. **Limitação de domínio:** Restringe possíveis valores extremos fora do domínio plausível antes da imputação:
+   * `age`: limitada ao intervalo $[17.0, 85.0]$ anos.
+   * `ugpa`: limitada ao intervalo $[0.0, 4.0]$.
+2. **Imputação de valores ausentes:**
+   * Variáveis numéricas contínuas (`lsat`, `ugpa`, `zfygpa`, `age`) e ordinais (`tier`, `fam_inc`): imputadas pela **mediana** (`SimpleImputer(strategy="median")`) calculada em `pre_train_val.csv`.
+   * Variável binária (`fulltime`): imputada pela **moda** (`SimpleImputer(strategy="most_frequent")`) calculada em `pre_train_val.csv`.
+3. **Criação de variáveis derivadas (*Feature Engineering*):** Calculadas após a imputação utilizando exclusivamente as médias e desvios padrão populacionais (`ddof=0`) de `lsat` e `ugpa` aprendidos no conjunto de treino/validação.
+4. **Padronização (*Z-score*):** As **8 variáveis** contínuas, ordinais e derivadas (`lsat`, `ugpa`, `zfygpa`, `age`, `tier`, `fam_inc`, `academic_momentum`, `lsat_ugpa_ratio`) são padronizadas via `StandardScaler` ($\mu = 0, \sigma = 1$), enquanto `fulltime` é mantida em formato binário inteiro (`0` ou `1`).
+
+## 4.2. Engenharia de Atributos e Padronização
+
+Duas variáveis sintéticas são criadas para capturar a trajetória acadêmica do estudante entre a admissão e o término do 1º ano de Direito:
+
+* **`academic_momentum` (Momento Acadêmico):** Mede o desempenho relativo do estudante no 1º ano (`zfygpa`) em comparação com sua expectativa inicial na admissão (média dos $z$-scores de `lsat` e `ugpa` calculados com parâmetros do treino):
+  $$\text{academic\_momentum} = \text{zfygpa} - \frac{z_{\text{lsat}} + z_{\text{ugpa}}}{2}$$
+  Valores positivos indicam evolução acima do esperado pelo histórico pré-ingresso; valores negativos indicam queda de rendimento no 1º ano.
+* **`lsat_ugpa_ratio` (Razão LSAT / UGPA):** Captura o equilíbrio entre o desempenho em exame padronizado único (`lsat`) e a consistência acadêmica ao longo da graduação anterior (`ugpa`), com suavização aditiva de $+0.5$ no denominador para estabilidade numérica:
+  $$\text{lsat\_ugpa\_ratio} = \frac{\text{lsat}}{\text{ugpa} + 0.5}$$
+
+Ao final, cada matriz refinada (`train_val.csv` e `test.csv`) possui **10 colunas** (`9` *features* + `1` variável-alvo `target_risk`):
+
+| Coluna | Tipo | Tratamento Aplicado |
+| :--- | :--- | :--- |
+| `lsat` | Contínua | Imputação pela mediana + `StandardScaler` |
+| `ugpa` | Contínua | *Clipping* $[0, 4]$ + imputação pela mediana + `StandardScaler` |
+| `zfygpa` | Contínua | Imputação pela mediana + `StandardScaler` |
+| `age` | Contínua | *Clipping* $[17, 85]$ + imputação pela mediana + `StandardScaler` |
+| `tier` | Ordinal | Imputação pela mediana + `StandardScaler` |
+| `fam_inc` | Ordinal | Imputação pela mediana + `StandardScaler` |
+| `academic_momentum` | Derivada | Engenharia de atributos + `StandardScaler` |
+| `lsat_ugpa_ratio` | Derivada | Engenharia de atributos + `StandardScaler` |
+| `fulltime` | Binária | Imputação pela moda (`0` ou `1` inteiro, sem escalonamento) |
+| `target_risk` | **Alvo** | Inteiro binário (`1` = risco de reprovação; `0` = aprovado) |
+
+## 4.3. Arquivos de Saída e Auditoria de *Fairness* (`data/refined/`)
+
+Para viabilizar auditorias de *fairness* por subgrupos demográficos e socioeconômicos sem expor atributos protegidos diretamente durante o treinamento dos modelos, o `refine_data.py` exporta dois pares de arquivos alinhados linha a linha (`index=False`):
+
+| Arquivo | Dimensões | Conteúdo |
+| :--- | :---: | :--- |
+| `data/refined/train_val.csv` | `20.166 x 10` | Matriz de *features* refinadas (`9` colunas) e alvo (`target_risk`) para treino e validação cruzada. |
+| `data/refined/test.csv` | `2.241 x 10` | Matriz de *features* refinadas (`9` colunas) e alvo (`target_risk`) para avaliação final cega. |
+| `data/refined/sensitive_train_val.csv` | `20.166 x 5` | Colunas `race1`, `gender`, `fam_inc`, `age` (com *clipping* $[17, 85]$) e `target_risk` para auditoria no desenvolvimento. |
+| `data/refined/sensitive_test.csv` | `2.241 x 5` | Colunas `race1`, `gender`, `fam_inc`, `age` (com *clipping* $[17, 85]$) e `target_risk` para auditoria no teste cego. |
+
+*(Nota: Valores ausentes nas colunas sensíveis categóricas `race1` e `gender` são imputados pela moda de `pre_train_val.csv` exclusivamente para consistência nos relatórios de auditoria de equidade.)*
+
+# 5. Execução do Pipeline
+
+Todo o fluxo de dados (ingestão/extração, pré-processamento sem estado e refinamento) é orquestrado por um único ponto de entrada na raiz do repositório. Para gerar ou reconstruir integralmente todas as camadas em `data/`, execute:
+
+```bash
+python src/data/run_data_pipeline.py
+```
+
+O comando executará sequencialmente:
+1. A verificação/extração da base bruta em `data/raw/bar_pass_prediction.csv`.
+2. A limpeza determinística e divisão estratificada em `data/processed/` (`process_data.py`).
+3. O refinamento de atributos e exportação das matrizes finais e arquivos de auditoria em `data/refined/` (`refine_data.py`).
