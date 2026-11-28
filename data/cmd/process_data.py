@@ -33,7 +33,6 @@ def raw_data_exists(dest_dir: Path = Path("data/raw")) -> bool:
         return False
 
     logger.info("Raw data directory exists and contains CSV files: %s", dest_dir)
-
     return True
 
 
@@ -57,8 +56,8 @@ def extract_raw_data(dest_dir: Path = Path("data/raw")) -> Path:
 
 def main(raw_path: Path = RAW_PATH, out_dir: Path = PROCESSED_DIR) -> None:
     """
-    Extracts raw data if needed and processes it into train, validation, and test splits,
-    saving them to the processed directory.
+    Extracts raw data if needed and processes it into train/CV (90%) and test (10%)
+    splits, saving them to the processed directory.
     """
     if not raw_data_exists():
         logger.info("Starting data extraction...")
@@ -88,7 +87,7 @@ def main(raw_path: Path = RAW_PATH, out_dir: Path = PROCESSED_DIR) -> None:
     ]
     df_clean = df[selected_cols + ["target_risk"]].copy()
 
-    # 3. stateless padronization
+    # 3. stateless standardization
     df_clean["age"] = np.where(
         df_clean["age"] < 0,
         91 + df_clean["age"],
@@ -99,30 +98,21 @@ def main(raw_path: Path = RAW_PATH, out_dir: Path = PROCESSED_DIR) -> None:
     for col in ["gender", "race1"]:
         df_clean[col] = df_clean[col].astype("string").str.strip().str.lower()
 
-    # 4. division: 65% train, 25% validation, 10% test
-    temp_df, test_df = train_test_split(
+    # 4. stratified split: 90% train (for Cross-Validation) and 10% blind test
+    train_val_df, test_df = train_test_split(
         df_clean,
         test_size=0.10,
         stratify=df_clean["target_risk"],
         random_state=SEED,
     )
-    # 0.25 / 0.90 = 5/18 (~0.2778) remaining corresponds to 25% of the total
-    train_df, val_df = train_test_split(
-        temp_df,
-        test_size=(0.25 / 0.90),
-        stratify=temp_df["target_risk"],
-        random_state=SEED,
-    )
 
-    train_df.to_csv(out_dir / "pre_train.csv", index=False)
-    val_df.to_csv(out_dir / "pre_val.csv", index=False)
+    train_val_df.to_csv(out_dir / "pre_train_val.csv", index=False)
     test_df.to_csv(out_dir / "pre_test.csv", index=False)
 
     logger.info(f"Total cleaned rows: {len(df_clean)}")
     logger.info(
-        f"Splits -> pre_train: {len(train_df)} ({len(train_df)/len(df_clean):.1%}) | "
-        f"pre_val: {len(val_df)} ({len(val_df)/len(df_clean):.1%}) | "
-        f"pre_test: {len(test_df)} ({len(test_df)/len(df_clean):.1%})"
+        f"Splits -> pre_train_val: {len(train_val_df)} ({len(train_val_df)/len(df_clean):.1%}) "
+        f"| pre_test: {len(test_df)} ({len(test_df)/len(df_clean):.1%})"
     )
 
 
