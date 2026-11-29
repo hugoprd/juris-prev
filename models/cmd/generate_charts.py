@@ -5,13 +5,21 @@ from typing import Any
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 sys.path.append(str(ROOT_DIR))
 
+import joblib
 import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.colors
 import matplotlib.pyplot as plt
 import pandas as pd
+import numpy as np
 import yaml
+from sklearn.metrics import (
+    average_precision_score,
+    precision_recall_curve,
+    roc_auc_score,
+    roc_curve,
+)
 
 # from data.cmd.refine_data import JurisPrevPreprocessor
 from logs.cmd.logger_config import setup_logger
@@ -145,7 +153,7 @@ def plot_learning_curves(
             color="#1E293B",
             alpha=0.10,
         )
-        ax.set_title(f"{MODEL_LABELS[model_name]} — Log-Loss Trajectory")
+        ax.set_title(f"{MODEL_LABELS[model_name]} — Trajetória Log-Loss")
         ax.set_xlabel(x_labels.get(model_name, "Epoch"))
         ax.set_ylabel("Binary Log-Loss")
         ax.legend(loc="best")
@@ -196,6 +204,131 @@ def plot_learning_curves(
         logger.info(f"Saved chart -> {out_path}")
 
 
+def plot_roc_and_pr_curves_test(
+    models_dir: Path,
+    test_path: Path,
+    charts_dir: Path,
+    dpi: int,
+) -> None:
+    """
+    Plot ROC and Precision-Recall curves on the blind test set (pre_test.csv)
+    using saved .joblib artifacts and mark each model's calibrated threshold.
+    """
+    if not test_path.exists():
+        logger.warning(f"Test dataset not found, skipping ROC/PR plot: {test_path}")
+        return
+
+    test_df = pd.read_csv(test_path)
+    y_test = test_df[TARGET_COL].astype(int).to_numpy()
+    prevalence = float(np.mean(y_test))
+
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 5.2), dpi=dpi)
+    ax_roc, ax_pr = axes
+
+    plotted_any = False
+    for model_name in ["dummy_baseline", "logistic_regression", "random_forest"]:
+        artifact_path = models_dir / f"{model_name}.joblib"
+        if not artifact_path.exists():
+            logger.warning(f"Model artifact missing for ROC/PR plot: {artifact_path}")
+            continue
+
+        artifact = joblib.load(artifact_path)
+        pipeline = artifact["pipeline"]
+        opt_thr = float(artifact.get("optimal_threshold", 0.50))
+        input_features = artifact.get(
+            "input_features",
+            [c for c in test_df.columns if c not in (TARGET_COL, "race1", "gender")],
+        )
+
+        y_prob = pipeline.predict_proba(test_df[input_features])[:, 1]
+        roc_val = float(roc_auc_score(y_test, y_prob))
+        pr_val = float(average_precision_score(y_test, y_prob))
+        color = PALETTE[model_name]
+        label_base = MODEL_LABELS[model_name]
+
+        fpr, tpr, _ = roc_curve(y_test, y_prob)
+        ax_roc.plot(
+            fpr,
+            tpr,
+            linewidth=2.3 if model_name != "dummy_baseline" else 1.5,
+            linestyle="--" if model_name == "dummy_baseline" else "-",
+            color=color,
+            label=f"{label_base} (AUC = {roc_val:.4f})",
+        )
+
+        prec, rec, _ = precision_recall_curve(y_test, y_prob)
+        ax_pr.plot(
+            rec,
+            prec,
+            linewidth=2.3 if model_name != "dummy_baseline" else 1.5,
+            linestyle="--" if model_name == "dummy_baseline" else "-",
+            color=color,
+            label=f"{label_base} (PR-AUC = {pr_val:.4f})",
+        )
+
+        if model_name != "dummy_baseline":
+            y_pred_opt = (y_prob >= opt_thr).astype(int)
+            tp = int(np.sum((y_test == 1) & (y_pred_opt == 1)))
+            fp = int(np.sum((y_test == 0) & (y_pred_opt == 1)))
+            fn = int(np.sum((y_test == 1) & (y_pred_opt == 0)))
+            tn = int(np.sum((y_test == 0) & (y_pred_opt == 0)))
+
+            op_tpr = tp / max(tp + fn, 1)
+            op_fpr = fp / max(fp + tn, 1)
+            op_prec = tp / max(tp + fp, 1)
+
+            ax_roc.scatter(
+                [op_fpr],
+                [op_tpr],
+                color=color,
+                edgecolor="white",
+                s=75,
+                zorder=5,
+            )
+            ax_pr.scatter(
+                [op_tpr],
+                [op_prec],
+                color=color,
+                edgecolor="white",
+                s=75,
+                zorder=5,
+                label=f"  └ Operating Point @{opt_thr:.2f}",
+            )
+
+        plotted_any = True
+
+    if not plotted_any:
+        plt.close(fig)
+        return
+
+    ax_roc.set_title("Blind Test Set — ROC Curves")
+    ax_roc.set_xlabel("False Positive Rate (1 - Specificity)")
+    ax_roc.set_ylabel("True Positive Rate (Recall)")
+    ax_roc.set_xlim(-0.02, 1.02)
+    ax_roc.set_ylim(-0.02, 1.02)
+    ax_roc.legend(loc="lower right")
+
+    ax_pr.axhline(
+        prevalence,
+        color="#94A3B8",
+        linestyle=":",
+        linewidth=1.3,
+        label=f"Positive Prevalence ({prevalence:.2%})",
+    )
+    ax_pr.set_title("Blind Test Set — Precision-Recall Curves")
+    ax_pr.set_xlabel("Recall (Sensitivity)")
+    ax_pr.set_ylabel("Precision (PPV)")
+    ax_pr.set_xlim(-0.02, 1.02)
+    ax_pr.set_ylim(-0.02, 1.02)
+    ax_pr.legend(loc="upper right")
+
+    plt.tight_layout()
+    out_path = charts_dir / "02_roc_pr_curves_test.png"
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    logger.info(f"Saved chart -> {out_path}")
+
+
 def main() -> None:
     cfg = load_config()
     dpi = int(cfg.get("visualization", {}).get("dpi", 300))
@@ -212,8 +345,10 @@ def main() -> None:
         m: pd.read_csv(get_latest_csv(results_dir, f"{m}_train_metrics_*.csv"))
         for m in ["dummy_baseline", "logistic_regression", "random_forest"]
     }
+    test_path = ROOT_DIR / paths_cfg.get("pre_test", "data/processed/pre_test.csv")
 
     plot_learning_curves(train_dfs, charts_dir, dpi)
+    plot_roc_and_pr_curves_test(models_dir, test_path, charts_dir, dpi)
 
     logger.info(f"All charts generated successfully in {charts_dir}")
 
