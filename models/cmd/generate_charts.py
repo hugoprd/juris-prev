@@ -301,7 +301,7 @@ def plot_roc_and_pr_curves_test(
         plt.close(fig)
         return
 
-    ax_roc.set_title("Blind Test Set — ROC Curves")
+    ax_roc.set_title("Test Set Cego — Curvas ROC")
     ax_roc.set_xlabel("False Positive Rate (1 - Specificity)")
     ax_roc.set_ylabel("True Positive Rate (Recall)")
     ax_roc.set_xlim(-0.02, 1.02)
@@ -315,7 +315,7 @@ def plot_roc_and_pr_curves_test(
         linewidth=1.3,
         label=f"Positive Prevalence ({prevalence:.2%})",
     )
-    ax_pr.set_title("Blind Test Set — Precision-Recall Curves")
+    ax_pr.set_title("Test Set Cego — Curvas Precision-Recall")
     ax_pr.set_xlabel("Recall (Sensitivity)")
     ax_pr.set_ylabel("Precision (PPV)")
     ax_pr.set_xlim(-0.02, 1.02)
@@ -334,7 +334,9 @@ def plot_confusion_matrices(
     charts_dir: Path,
     dpi: int,
 ) -> None:
-    """Plot side-by-side confusion matrices on the blind test set."""
+    """
+    Plot side-by-side confusion matrices on the blind test set.
+    """
     models = test_summary_df["model"].tolist()
     fig, axes = plt.subplots(
         1,
@@ -409,6 +411,114 @@ def plot_confusion_matrices(
     logger.info(f"Saved chart -> {out_path}")
 
 
+def plot_metrics_and_threshold_comparison(
+    test_summary_df: pd.DataFrame,
+    lr_test_df: pd.DataFrame,
+    rf_test_df: pd.DataFrame,
+    charts_dir: Path,
+    dpi: int,
+) -> None:
+    """
+    Panel A: Compare Blind Test metrics across models.
+    Panel B: Compare Default (0.50) vs. Calibrated Threshold on Test Set.
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.0), dpi=dpi)
+
+    # Panel A: Test metrics grouped bar chart
+    ax1 = axes[0]
+    metrics_cols = ["roc_auc", "pr_auc", "f1", "recall", "precision"]
+    metric_labels = ["ROC-AUC", "PR-AUC", "F1-Score", "Recall", "Precision"]
+    x = np.arange(len(metrics_cols))
+    width = 0.26
+
+    for idx, model_name in enumerate(
+        ["dummy_baseline", "logistic_regression", "random_forest"]
+    ):
+        sub = test_summary_df[test_summary_df["model"] == model_name]
+        if sub.empty:
+            continue
+        vals = [float(sub[m].iloc[0]) for m in metrics_cols]
+        offset = (idx - 1) * width
+        bars = ax1.bar(
+            x + offset,
+            vals,
+            width=width,
+            color=PALETTE[model_name],
+            label=MODEL_LABELS[model_name],
+        )
+        for bar, v in zip(bars, vals):
+            if v > 0.01:
+                ax1.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    v + 0.015,
+                    f"{v:.2f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.8,
+                )
+
+    ax1.set_title("Test Performance Pelos Modelos Cega (Treshold Calibrado)")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(metric_labels)
+    ax1.set_ylabel("Score")
+    ax1.set_ylim(0, 1.02)
+    ax1.legend(loc="upper right")
+
+    # Panel B: Threshold calibration impact (0.50 vs OOF Optimal)
+    ax2 = axes[1]
+    thr_metrics = ["f1", "recall", "precision", "balanced_accuracy"]
+    thr_labels = ["F1-Score", "Recall", "Precision", "Balanced Acc."]
+    x2 = np.arange(len(thr_metrics))
+    w2 = 0.20
+
+    configs = [
+        ("LR Default (0.50)", lr_test_df, "default_0.50", "#A78BFA", "//"),
+        ("LR Optimal (0.80)", lr_test_df, "optimal_oof", "#4E31A4", ""),
+        ("RF Default (0.50)", rf_test_df, "default_0.50", "#FCD34D", "//"),
+        ("RF Optimal (0.16)", rf_test_df, "optimal_oof", "#D97706", ""),
+    ]
+
+    for idx, (lbl, df_src, thr_type, col, hatch) in enumerate(configs):
+        sub = df_src[df_src["threshold_type"] == thr_type]
+        if sub.empty:
+            continue
+        vals = [float(sub[m].iloc[0]) for m in thr_metrics]
+        offset = (idx - 1.5) * w2
+        bars = ax2.bar(
+            x2 + offset,
+            vals,
+            width=w2,
+            color=col,
+            hatch=hatch,
+            edgecolor="#1E293B" if hatch else "none",
+            linewidth=0.5,
+            label=lbl,
+        )
+        for bar, v in zip(bars, vals):
+            if v > 0.01:
+                ax2.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    v + 0.015,
+                    f"{v:.2f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=7.3,
+                )
+
+    ax2.set_title("Impact of Probability Threshold Calibration on Test Set")
+    ax2.set_xticks(x2)
+    ax2.set_xticklabels(thr_labels)
+    ax2.set_ylabel("Score")
+    ax2.set_ylim(0, 1.02)
+    ax2.legend(loc="upper right", fontsize=8.3)
+
+    plt.tight_layout()
+    out_path = charts_dir / "04_metrics_and_threshold_comparison.png"
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    logger.info(f"Saved chart -> {out_path}")
+
+
 def main() -> None:
     cfg = load_config()
     dpi = int(cfg.get("visualization", {}).get("dpi", 300))
@@ -428,10 +538,17 @@ def main() -> None:
 
     test_path = ROOT_DIR / paths_cfg.get("pre_test", "data/processed/pre_test.csv")
     test_summary_df = pd.read_csv(get_latest_csv(results_dir, "test_evaluation_summary_*.csv"))
+    lr_test_df = pd.read_csv(
+        get_latest_csv(results_dir, "logistic_regression_test_metrics_*.csv")
+    )
+    rf_test_df = pd.read_csv(get_latest_csv(results_dir, "random_forest_test_metrics_*.csv"))
 
     plot_learning_curves(train_dfs, charts_dir, dpi)
     plot_roc_and_pr_curves_test(models_dir, test_path, charts_dir, dpi)
     plot_confusion_matrices(test_summary_df, charts_dir, dpi)
+    plot_metrics_and_threshold_comparison(
+        test_summary_df, lr_test_df, rf_test_df, charts_dir, dpi
+    )
 
     logger.info(f"All charts generated successfully in {charts_dir}")
 
