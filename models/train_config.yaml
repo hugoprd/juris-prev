@@ -1,0 +1,45 @@
+project:
+  name: JurisPrev
+  description: Early-warning classification of Bar Exam failure risk (target_risk)
+    at the end of the 1st year of Law School
+  seed: 42
+visualization:
+  dpi: 300
+  palette:
+    primary_dark: '#4E31A4'
+    primary_light: '#D6CFF8'
+    secondary_accent: '#D97706'
+models:
+  dummy_baseline:
+    val_roc_auc_mean: 0.5
+    val_roc_auc_std: 0.0
+    overfit_gap_auc: 0.0
+    params:
+      strategy: prior
+      random_state: 42
+  logistic_regression:
+    val_roc_auc_mean: 0.8555
+    val_roc_auc_std: 0.01
+    overfit_gap_auc: 0.001
+    params:
+      max_iter: 1000
+      random_state: 42
+      solver: liblinear
+      penalty: l1
+      class_weight: balanced
+      C: 0.02
+  random_forest:
+    val_roc_auc_mean: 0.8566
+    val_roc_auc_std: 0.0101
+    overfit_gap_auc: 0.0332
+    params:
+      random_state: 42
+      n_jobs: -1
+      n_estimators: 300
+      min_samples_split: 10
+      min_samples_leaf: 35
+      max_samples: 0.7
+      max_features: sqrt
+      max_depth: 8
+      class_weight: null
+      bootstrap: true
