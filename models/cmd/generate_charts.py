@@ -595,6 +595,116 @@ def plot_statistical_tests(
     logger.info(f"Saved chart -> {out_path}")
 
 
+def plot_fairness_audit(
+    fairness_df: pd.DataFrame,
+    charts_dir: Path,
+    dpi: int,
+) -> None:
+    """
+    Plot selection rates and group fairness gaps (SPD_Gap, TPR_Gap, FPR_Gap).
+    """
+    sub = fairness_df[fairness_df["model"] != "dummy_baseline"].copy()
+    if sub.empty:
+        return
+
+    fig, axes = plt.subplots(1, 2, figsize=(13.2, 5.4), dpi=dpi, layout="constrained")
+
+    # Panel A: Positive Alert Rates by Group
+    ax1 = axes[0]
+    row_labels = [
+        f"{MODEL_LABELS[r['model']].split(' (')[0]}\n({r['attribute']})"
+        for _, r in sub.iterrows()
+    ]
+    x = np.arange(len(sub))
+    w = 0.35
+
+    b1 = ax1.bar(
+        x - w / 2,
+        sub["pos_rate_unprivileged"],
+        width=w,
+        color="#4E31A4",
+        label="Desprivilegiado (Black / Female)",
+    )
+    b2 = ax1.bar(
+        x + w / 2,
+        sub["pos_rate_privileged"],
+        width=w,
+        color="#D6CFF8",
+        edgecolor="#4E31A4",
+        label="Privilegiado (White / Male)",
+    )
+    for bars in (b1, b2):
+        for bar in bars:
+            h = bar.get_height()
+            ax1.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                h + 0.012,
+                f"{h:.1%}",
+                ha="center",
+                va="bottom",
+                fontsize=8.2,
+            )
+
+    ax1.set_title(
+        "Risco de Índice de Alerta por Subgrupo Protegido (Teste)",
+        pad=32,
+    )
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(row_labels)
+    ax1.set_ylabel("Índice de Previsão Positivo")
+    ax1.set_ylim(0, max(sub["pos_rate_unprivileged"].max() * 1.18, 0.2))
+    ax1.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.01),
+        ncol=2,
+        frameon=True,
+    )
+
+    # Panel B: Fairness Disparities (SPD_Gap, TPR_Gap, FPR_Gap)
+    ax2 = axes[1]
+    w2 = 0.26
+    gap_specs = [
+        ("spd_gap", "SPD Gap (Selection)", "#4E31A4"),
+        ("tpr_gap", "TPR Gap (Eq. Opportunity)", "#D97706"),
+        ("fpr_gap", "FPR Gap (False Alarm)", "#DC2626"),
+    ]
+    for idx, (col, lbl, color) in enumerate(gap_specs):
+        offset = (idx - 1) * w2
+        bars = ax2.bar(x + offset, sub[col], width=w2, color=color, label=lbl)
+        for bar in bars:
+            h = bar.get_height()
+            ax2.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                h + 0.012,
+                f"{h:+.2f}",
+                ha="center",
+                va="bottom",
+                fontsize=7.8,
+            )
+
+    ax2.axhline(0.0, color="#64748B", linewidth=1.0)
+    ax2.set_title(
+        "Espaço de Disparidade de Fairness (Desprivilegiado − Privilegiado)",
+        pad=32,
+    )
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(row_labels)
+    ax2.set_ylabel("Espaço de Disparidade (Gap)")
+    ax2.set_ylim(0, max(sub["tpr_gap"].max() * 1.18, 0.2))
+    ax2.legend(
+        loc="lower center",
+        bbox_to_anchor=(0.5, 1.01),
+        ncol=3,
+        fontsize=8.2,
+        frameon=True,
+    )
+
+    out_path = charts_dir / "06_fairness_audit_test.png"
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    logger.info(f"Saved chart -> {out_path}")
+
+
 def main() -> None:
     cfg = load_config()
     dpi = int(cfg.get("visualization", {}).get("dpi", 300))
@@ -619,6 +729,7 @@ def main() -> None:
     )
     rf_test_df = pd.read_csv(get_latest_csv(results_dir, "random_forest_test_metrics_*.csv"))
     stat_df = pd.read_csv(get_latest_csv(results_dir, "statistical_tests_*.csv"))
+    fairness_df = pd.read_csv(get_latest_csv(results_dir, "fairness_audit_test_*.csv"))
 
     plot_learning_curves(train_dfs, charts_dir, dpi)
     plot_roc_and_pr_curves_test(models_dir, test_path, charts_dir, dpi)
@@ -627,6 +738,7 @@ def main() -> None:
         test_summary_df, lr_test_df, rf_test_df, charts_dir, dpi
     )
     plot_statistical_tests(stat_df, charts_dir, dpi)
+    plot_fairness_audit(fairness_df, charts_dir, dpi)
 
     logger.info(f"All charts generated successfully in {charts_dir}")
 
