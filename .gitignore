@@ -3,6 +3,7 @@
 *.log
 #*.ipynb
 *.png
+*.joblib
 
 # data
 raw/*
