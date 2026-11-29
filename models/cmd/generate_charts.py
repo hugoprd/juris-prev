@@ -804,6 +804,91 @@ def plot_feature_interpretability(
     logger.info(f"Saved chart -> {out_path}")
 
 
+def plot_ablation_and_sensitivity(
+    ablation_df: pd.DataFrame,
+    charts_dir: Path,
+    dpi: int,
+) -> None:
+    """
+    Panel A: CV ROC-AUC drop when neutralizing each key feature (Ablation).
+    Panel B: Test predicted risk shift under -1 SD vs +1 SD perturbation.
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(13.2, 5.2), dpi=dpi, layout="constrained")
+
+    features = ablation_df["feature"].drop_duplicates().tolist()
+    x = np.arange(len(features))
+    w = 0.35
+
+    # Panel A: Ablation Delta ROC-AUC
+    ax1 = axes[0]
+    for idx, model_name in enumerate(["logistic_regression", "random_forest"]):
+        sub = ablation_df[ablation_df["model"] == model_name].set_index("feature")
+        vals: list[float] = (
+            sub.reindex(features)["delta_roc_auc"].to_numpy(dtype=float).tolist()
+        )
+        offset = (idx - 0.5) * w
+        bars = ax1.bar(
+            x + offset,
+            vals,
+            width=w,
+            color=PALETTE[model_name],
+            label=MODEL_LABELS[model_name],
+        )
+        for bar, v in zip(bars, vals):
+            ax1.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                v - 0.0025,
+                f"{v:+.3f}",
+                ha="center",
+                va="top",
+                fontsize=8.0,
+            )
+
+    ax1.axhline(0.0, color="#64748B", linewidth=1.0)
+    ax1.set_title("Feature Ablation — CV ROC-AUC Cai Quando Feature é Neutralizada")
+    ax1.set_xticks(x)
+    ax1.set_xticklabels(features)
+    ax1.set_ylabel("Δ ROC-AUC (Ablated − Modelo Completo)")
+    ax1.set_ylim(min(float(ablation_df["delta_roc_auc"].min()) * 1.22, -0.02), 0.01)
+    ax1.legend(loc="lower right")
+
+    # Panel B: Directional Sensitivity (+- 1 SD on Test Set)
+    ax2 = axes[1]
+    w2 = 0.20
+    sens_specs = [
+        ("LR (-1 SD)", "logistic_regression", "delta_prob_minus_1sd", "#4E31A4", ""),
+        ("LR (+1 SD)", "logistic_regression", "delta_prob_plus_1sd", "#A78BFA", "//"),
+        ("RF (-1 SD)", "random_forest", "delta_prob_minus_1sd", "#D97706", ""),
+        ("RF (+1 SD)", "random_forest", "delta_prob_plus_1sd", "#FCD34D", "//"),
+    ]
+    for idx, (lbl, m_name, col_name, color, hatch) in enumerate(sens_specs):
+        sub = ablation_df[ablation_df["model"] == m_name].set_index("feature")
+        vals = sub.reindex(features)[col_name].to_numpy(dtype=float).tolist()
+        offset = (idx - 1.5) * w2
+        ax2.bar(
+            x + offset,
+            vals,
+            width=w2,
+            color=color,
+            hatch=hatch,
+            edgecolor="#1E293B" if hatch else "none",
+            linewidth=0.5,
+            label=lbl,
+        )
+
+    ax2.axhline(0.0, color="#64748B", linewidth=1.0)
+    ax2.set_title("Análise de Sensibilidade — Média do Risco de Probabilidade de Shift (±1 SD)")
+    ax2.set_xticks(x)
+    ax2.set_xticklabels(features)
+    ax2.set_ylabel("Δ Média de Risco de Probabilidade Previsto")
+    ax2.legend(loc="upper right", fontsize=8.3)
+
+    out_path = charts_dir / "08_ablation_and_sensitivity.png"
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    logger.info(f"Saved chart -> {out_path}")
+
+
 def main() -> None:
     cfg = load_config()
     dpi = int(cfg.get("visualization", {}).get("dpi", 300))
@@ -830,6 +915,7 @@ def main() -> None:
     stat_df = pd.read_csv(get_latest_csv(results_dir, "statistical_tests_*.csv"))
     fairness_df = pd.read_csv(get_latest_csv(results_dir, "fairness_audit_test_*.csv"))
     interp_df = pd.read_csv(get_latest_csv(results_dir, "feature_interpretability_*.csv"))
+    ablation_df = pd.read_csv(get_latest_csv(results_dir, "ablation_sensitivity_*.csv"))
 
     plot_learning_curves(train_dfs, charts_dir, dpi)
     plot_roc_and_pr_curves_test(models_dir, test_path, charts_dir, dpi)
@@ -840,6 +926,7 @@ def main() -> None:
     plot_statistical_tests(stat_df, charts_dir, dpi)
     plot_fairness_audit(fairness_df, charts_dir, dpi)
     plot_feature_interpretability(interp_df, charts_dir, dpi)
+    plot_ablation_and_sensitivity(ablation_df, charts_dir, dpi)
 
     logger.info(f"All charts generated successfully in {charts_dir}")
 
