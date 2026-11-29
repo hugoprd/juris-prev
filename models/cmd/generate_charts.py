@@ -519,6 +519,82 @@ def plot_metrics_and_threshold_comparison(
     logger.info(f"Saved chart -> {out_path}")
 
 
+def plot_statistical_tests(
+    stat_df: pd.DataFrame,
+    charts_dir: Path,
+    dpi: int,
+) -> None:
+    """
+    Plot paired 5-fold CV score differences with t-test & Wilcoxon p-values.
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.6), dpi=dpi)
+
+    pair_labels = {
+        ("logistic_regression", "dummy_baseline"): "LR vs. Dummy",
+        ("random_forest", "dummy_baseline"): "RF vs. Dummy",
+        ("random_forest", "logistic_regression"): "RF vs. LR",
+    }
+
+    for ax, metric, title in zip(
+        axes,
+        ["roc_auc", "pr_auc"],
+        ["Paired Fold Difference — ROC-AUC", "Paired Fold Difference — PR-AUC"],
+    ):
+        sub = stat_df[stat_df["metric"] == metric].copy()
+        labels = [
+            pair_labels.get((r["model_a"], r["model_b"]), f"{r['model_a']} - {r['model_b']}")
+            for _, r in sub.iterrows()
+        ]
+        diffs = sub["mean_diff"].to_numpy()
+        ses = np.where(
+            np.abs(sub["t_statistic"]) > 1e-9,
+            np.abs(diffs / sub["t_statistic"]),
+            0.0,
+        )
+        y_pos = np.arange(len(sub))
+
+        ax.axvline(0.0, color="#94A3B8", linestyle="--", linewidth=1.2)
+        colors = [
+            PALETTE["positive"] if sig else "#64748B" for sig in sub["significant_alpha_0_05"]
+        ]
+
+        for i, (d, se, c, (_, row)) in enumerate(zip(diffs, ses, colors, sub.iterrows())):
+            ax.errorbar(
+                d,
+                i,
+                xerr=1.96 * se,
+                fmt="o",
+                color=c,
+                ecolor=c,
+                elinewidth=2.0,
+                capsize=4,
+                markersize=8,
+            )
+            p_t = float(row["t_pvalue"])
+            p_w = float(row["wilcoxon_pvalue"])
+            ax.text(
+                d,
+                i + 0.16,
+                f"Δ={d:+.4f} (t p={p_t:.4f} | W p={p_w:.4f})",
+                ha="center",
+                va="bottom",
+                fontsize=8.3,
+                color="#0F172A",
+            )
+
+        ax.set_yticks(y_pos)
+        ax.set_yticklabels(labels)
+        ax.set_ylim(-0.5, len(sub) - 0.3)
+        ax.set_xlabel("Diferença de Médias entre 5 Folds (± 95% CI)")
+        ax.set_title(title)
+
+    plt.tight_layout()
+    out_path = charts_dir / "05_statistical_significance_cv.png"
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    logger.info(f"Saved chart -> {out_path}")
+
+
 def main() -> None:
     cfg = load_config()
     dpi = int(cfg.get("visualization", {}).get("dpi", 300))
@@ -542,6 +618,7 @@ def main() -> None:
         get_latest_csv(results_dir, "logistic_regression_test_metrics_*.csv")
     )
     rf_test_df = pd.read_csv(get_latest_csv(results_dir, "random_forest_test_metrics_*.csv"))
+    stat_df = pd.read_csv(get_latest_csv(results_dir, "statistical_tests_*.csv"))
 
     plot_learning_curves(train_dfs, charts_dir, dpi)
     plot_roc_and_pr_curves_test(models_dir, test_path, charts_dir, dpi)
@@ -549,6 +626,7 @@ def main() -> None:
     plot_metrics_and_threshold_comparison(
         test_summary_df, lr_test_df, rf_test_df, charts_dir, dpi
     )
+    plot_statistical_tests(stat_df, charts_dir, dpi)
 
     logger.info(f"All charts generated successfully in {charts_dir}")
 
