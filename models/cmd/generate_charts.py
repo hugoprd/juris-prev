@@ -329,6 +329,86 @@ def plot_roc_and_pr_curves_test(
     logger.info(f"Saved chart -> {out_path}")
 
 
+def plot_confusion_matrices(
+    test_summary_df: pd.DataFrame,
+    charts_dir: Path,
+    dpi: int,
+) -> None:
+    """Plot side-by-side confusion matrices on the blind test set."""
+    models = test_summary_df["model"].tolist()
+    fig, axes = plt.subplots(
+        1,
+        len(models),
+        figsize=(4.6 * len(models) + 0.8, 4.4),
+        dpi=dpi,
+        layout="constrained",
+    )
+    if len(models) == 1:
+        axes = [axes]
+
+    cmap = matplotlib.colors.LinearSegmentedColormap.from_list(
+        "juris_purple", ["#F8FAFC", "#D6CFF8", "#4E31A4"]
+    )
+    im = None
+
+    for idx, (ax, (_, row)) in enumerate(zip(axes, test_summary_df.iterrows())):
+        model_name = str(row["model"])
+        cm = np.array(
+            [[int(row["tn"]), int(row["fp"])], [int(row["fn"]), int(row["tp"])]],
+            dtype=int,
+        )
+        row_sums = cm.sum(axis=1, keepdims=True)
+        cm_pct = np.divide(cm, np.maximum(row_sums, 1)) * 100.0
+
+        im = ax.imshow(cm_pct, interpolation="nearest", cmap=cmap, vmin=0, vmax=100)
+        ax.grid(False)
+        ax.set_xticks([0, 1])
+        ax.set_yticks([0, 1])
+        ax.set_xticklabels(["Pred: No Risk (0)", "Pred: Risk (1)"])
+        if idx == 0:
+            ax.set_yticklabels(["Actual: No Risk (0)", "Actual: Risk (1)"])
+        else:
+            ax.set_yticklabels([])
+
+        for i in range(2):
+            for j in range(2):
+                txt_color = "white" if cm_pct[i, j] > 55 else "#0F172A"
+                cell_text = f"{cm[i, j]:,}\n({cm_pct[i, j]:.1f}%)"
+                ax.text(
+                    j,
+                    i,
+                    cell_text,
+                    ha="center",
+                    va="center",
+                    color=txt_color,
+                    fontsize=10.5,
+                    fontweight="bold",
+                )
+
+        thr = float(row["threshold_used"])
+        f1_val = float(row["f1"])
+        rec_val = float(row["recall"])
+        title_str = (
+            f"{MODEL_LABELS.get(model_name, model_name)}\n"
+            f"Thr={thr:.2f} | F1={f1_val:.3f} | Recall={rec_val:.3f}"
+        )
+        ax.set_title(title_str, fontsize=10.5, fontweight="bold")
+
+    if im is not None:
+        fig.colorbar(
+            im,
+            ax=axes,
+            shrink=0.82,
+            pad=0.02,
+            label="Row Percentage (%)",
+        )
+
+    out_path = charts_dir / "03_confusion_matrices_test.png"
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    logger.info(f"Saved chart -> {out_path}")
+
+
 def main() -> None:
     cfg = load_config()
     dpi = int(cfg.get("visualization", {}).get("dpi", 300))
@@ -345,10 +425,13 @@ def main() -> None:
         m: pd.read_csv(get_latest_csv(results_dir, f"{m}_train_metrics_*.csv"))
         for m in ["dummy_baseline", "logistic_regression", "random_forest"]
     }
+
     test_path = ROOT_DIR / paths_cfg.get("pre_test", "data/processed/pre_test.csv")
+    test_summary_df = pd.read_csv(get_latest_csv(results_dir, "test_evaluation_summary_*.csv"))
 
     plot_learning_curves(train_dfs, charts_dir, dpi)
     plot_roc_and_pr_curves_test(models_dir, test_path, charts_dir, dpi)
+    plot_confusion_matrices(test_summary_df, charts_dir, dpi)
 
     logger.info(f"All charts generated successfully in {charts_dir}")
 
