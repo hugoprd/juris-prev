@@ -705,6 +705,105 @@ def plot_fairness_audit(
     logger.info(f"Saved chart -> {out_path}")
 
 
+def plot_feature_interpretability(
+    interp_df: pd.DataFrame,
+    charts_dir: Path,
+    dpi: int,
+) -> None:
+    """
+    Panel A: Logistic Regression Odds Ratios (exp(beta)) with 95% CI.
+    Panel B: Random Forest Gini Feature Importances.
+    """
+    fig, axes = plt.subplots(1, 2, figsize=(13.0, 5.2), dpi=dpi)
+
+    # Panel A: Odds Ratios
+    ax1 = axes[0]
+    lr_df = (
+        interp_df[interp_df["model"] == "logistic_regression"]
+        .sort_values("odds_ratio", ascending=True)
+        .reset_index(drop=True)
+    )
+    y_lr = np.arange(len(lr_df))
+    ax1.axvline(1.0, color="#94A3B8", linestyle="--", linewidth=1.3, label="OR = 1.0 (Neutral)")
+
+    for i, row in lr_df.iterrows():
+        idx_i = int(i)  # type: ignore[arg-type]
+        or_val = float(row["odds_ratio"])
+        low = float(row["or_ci95_low"])
+        high = float(row["or_ci95_high"])
+        beta = float(row["coefficient_beta"])
+
+        if abs(beta) < 1e-8:
+            col = "#94A3B8"
+        elif or_val < 1.0:
+            col = PALETTE["logistic_regression"]
+        else:
+            col = PALETTE["negative"]
+
+        ax1.errorbar(
+            or_val,
+            idx_i,
+            xerr=[[or_val - low], [high - or_val]],
+            fmt="o",
+            color=col,
+            ecolor=col,
+            elinewidth=2.0,
+            capsize=4,
+            markersize=7,
+        )
+        suffix = " (L1=0)" if abs(beta) < 1e-8 else ""
+        ax1.text(
+            high + 0.02,
+            idx_i,
+            f"OR={or_val:.2f}{suffix}",
+            va="center",
+            ha="left",
+            fontsize=8.3,
+        )
+
+    ax1.set_yticks(y_lr)
+    ax1.set_yticklabels(lr_df["feature"])
+    ax1.set_xlim(0.15, max(lr_df["or_ci95_high"].max() * 1.28, 1.45))
+    ax1.set_xlabel("Probabilidade de Odds exp(β) com 95% de CI (Features Padronizadas)")
+    ax1.set_title("Logistic Regression — Probabilidade de Odds & Seleção de Features L1")
+
+    # Panel B: Random Forest Importances
+    ax2 = axes[1]
+    rf_df = (
+        interp_df[interp_df["model"] == "random_forest"]
+        .sort_values("importance_abs", ascending=True)
+        .reset_index(drop=True)
+    )
+    y_rf = np.arange(len(rf_df))
+    bars = ax2.barh(
+        y_rf,
+        rf_df["importance_abs"],
+        color=PALETTE["random_forest"],
+        height=0.62,
+    )
+    for bar, imp in zip(bars, rf_df["importance_abs"]):
+        ax2.text(
+            imp + 0.005,
+            bar.get_y() + bar.get_height() / 2.0,
+            f"{imp:.3f}",
+            va="center",
+            ha="left",
+            fontsize=8.5,
+        )
+
+    ax2.set_yticks(y_rf)
+    ax2.set_yticklabels(rf_df["feature"])
+    ax2.set_xlim(0, rf_df["importance_abs"].max() * 1.18)
+    ax2.set_xlabel("Redução média de Impureza (Importância de Gini)")
+    ax2.set_title("Random Forest — Ranking de Importância das Features")
+
+    plt.tight_layout()
+    out_path = charts_dir / "07_feature_interpretability.png"
+    fig.savefig(out_path, dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    logger.info(f"Saved chart -> {out_path}")
+
+
 def main() -> None:
     cfg = load_config()
     dpi = int(cfg.get("visualization", {}).get("dpi", 300))
@@ -730,6 +829,7 @@ def main() -> None:
     rf_test_df = pd.read_csv(get_latest_csv(results_dir, "random_forest_test_metrics_*.csv"))
     stat_df = pd.read_csv(get_latest_csv(results_dir, "statistical_tests_*.csv"))
     fairness_df = pd.read_csv(get_latest_csv(results_dir, "fairness_audit_test_*.csv"))
+    interp_df = pd.read_csv(get_latest_csv(results_dir, "feature_interpretability_*.csv"))
 
     plot_learning_curves(train_dfs, charts_dir, dpi)
     plot_roc_and_pr_curves_test(models_dir, test_path, charts_dir, dpi)
@@ -739,6 +839,7 @@ def main() -> None:
     )
     plot_statistical_tests(stat_df, charts_dir, dpi)
     plot_fairness_audit(fairness_df, charts_dir, dpi)
+    plot_feature_interpretability(interp_df, charts_dir, dpi)
 
     logger.info(f"All charts generated successfully in {charts_dir}")
 
